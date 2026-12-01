@@ -1,5 +1,8 @@
 package com.stone.warehouse.application;
 
+import com.stone.warehouse.domain.InventoryReconciliation;
+import com.stone.warehouse.domain.ReconciliationSnapshot;
+import com.stone.warehouse.domain.ReconciliationSnapshotLine;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -18,12 +21,12 @@ public final class Views {
 
     public static Map<String, Object> master(Master m) {
         return fields("id", m.id, "warehouseId", m.warehouseId, "code", m.code, "name", m.name,
-                "locationType", m.locationType, "deviceMode", m.deviceMode, "state", m.state);
+                "locationType", m.locationType, "deviceMode", m.deviceMode, "state", m.getState());
     }
 
     public static Map<String, Object> document(Document d) {
         return fields("id", d.id, "warehouseId", d.warehouseId, "kind", d.kind, "externalRef", d.externalRef,
-                "sourceDocumentId", d.sourceDocumentId, "state", d.state, "createdAt", d.createdAt);
+                "sourceDocumentId", d.sourceDocumentId, "state", d.getState(), "createdAt", d.createdAt);
     }
 
     public static Map<String, Object> line(Line l) {
@@ -34,23 +37,49 @@ public final class Views {
     public static Map<String, Object> task(Task t) {
         return fields("id", t.id, "documentId", t.documentId, "lineId", t.lineId, "lotId", t.lotId, "batchCode", t.batchCode,
                 "sourceId", t.sourceId, "destinationId", t.destinationId, "quantity", t.quantity,
-                "observedQuantity", t.observedQuantity, "state", t.state, "attempt", t.attempt);
+                "observedQuantity", t.getObservedQuantity(), "state", t.getState(), "attempt", t.getAttempt());
     }
 
     public static Map<String, Object> stock(Stock s) {
         return fields("locationId", s.locationId, "locationCode", s.locationCode, "locationType", s.locationType, "skuId", s.skuId,
                 "skuCode", s.skuCode, "lotId", s.lotId, "batchCode", s.batchCode,
-                "expiresOn", s.expiresOn, "onHand", s.onHand, "reserved", s.reserved, "available", s.available());
+                "expiresOn", s.expiresOn, "onHand", s.getOnHand(), "reserved", s.getReserved(), "available", s.available());
+    }
+
+    public static Map<String, Object> inventoryReconciliation(InventoryReconciliation item) {
+        return fields("locationId", item.locationId, "lotId", item.lotId,
+                "balancePresent", item.balancePresent, "ledgerPresent", item.ledgerPresent,
+                "onHand", item.onHand, "reserved", item.reserved,
+                "ledgerOnHand", item.ledgerOnHand, "ledgerReserved", item.ledgerReserved,
+                "differenceOnHand", item.differenceOnHand(), "differenceReserved", item.differenceReserved(),
+                "consistent", item.consistent());
+    }
+
+    public static Map<String, Object> reconciliationSnapshot(ReconciliationSnapshot snapshot) {
+        return fields("id", snapshot.id, "warehouseId", snapshot.warehouseId, "requestKey", snapshot.requestKey,
+                "createdAt", snapshot.createdAt, "rowCount", snapshot.rowCount,
+                "differenceCount", snapshot.differenceCount);
+    }
+
+    public static Map<String, Object> reconciliationSnapshotLine(ReconciliationSnapshotLine line) {
+        InventoryReconciliation item = line.reconciliation;
+        return fields("locationId", item.locationId, "lotId", item.lotId,
+                "locationCode", line.locationCode, "skuCode", line.skuCode, "batchCode", line.batchCode,
+                "balancePresent", item.balancePresent, "ledgerPresent", item.ledgerPresent,
+                "onHand", Long.toString(item.onHand), "reserved", Long.toString(item.reserved),
+                "ledgerOnHand", item.ledgerOnHand.toString(), "ledgerReserved", item.ledgerReserved.toString(),
+                "differenceOnHand", item.differenceOnHand().toString(),
+                "differenceReserved", item.differenceReserved().toString(), "consistent", item.consistent());
     }
 
     public static Map<String, Object> wave(Wave w) {
         return fields("id", w.id, "warehouseId", w.warehouseId, "code", w.code, "priority", w.priority,
-                "state", w.state, "reason", w.reason, "createdAt", w.createdAt);
+                "state", w.getState(), "reason", w.getReason(), "createdAt", w.createdAt);
     }
 
     public static Map<String, Object> command(Command c) {
         return fields("id", c.id, "taskId", c.taskId, "deviceId", c.deviceId, "attempt", c.attempt,
-                "state", c.state, "createdAt", c.createdAt);
+                "state", c.getState(), "createdAt", c.createdAt);
     }
 
     public static Map<String, Object> event(CommandEvent e) {

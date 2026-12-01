@@ -1,7 +1,7 @@
 package com.stone.warehouse.interfaces;
 
 import com.stone.warehouse.application.*;
-import com.stone.warehouse.application.MasterService.MasterType;
+import com.stone.warehouse.domain.WarehouseModel.MasterType;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.bind.WebDataBinder;
@@ -162,5 +162,12 @@ public class WarehouseController {
     List<Map<String, Object>> ledger(@PathVariable String id, @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit,
                                      @RequestParam(defaultValue = "0") @Min(0) int offset) {
         return read.ledger(id, limit, offset);
+    }
+
+    @GetMapping("/warehouses/{id}/inventory-reconciliation")
+    List<Map<String, Object>> inventoryReconciliation(@PathVariable String id,
+            @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit,
+            @RequestParam(defaultValue = "0") @Min(0) int offset) {
+        return read.inventoryReconciliation(id, limit, offset);
     }
 }

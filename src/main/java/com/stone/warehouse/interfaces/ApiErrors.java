@@ -23,6 +23,7 @@ public class ApiErrors {
         switch (error.getCode()) {
             case "NOT_FOUND": status = HttpStatus.NOT_FOUND; break;
             case "INVALID_DOCUMENT":
+            case "INVALID_INPUT":
             case "INVALID_MASTER":
             case "INVALID_WAVE":
             case "INVALID_RETURN":

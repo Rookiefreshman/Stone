@@ -34,7 +34,7 @@ public final class Inputs {
         public LocalDate expiresOn;
         @Size(max = 36) public String sourceId;
         @Size(max = 36) public String destinationId;
-        @Min(0) @Max(1000000000L) public Long quantity;
+        @Min(0) @Max(MAX_LINE_QUANTITY) public Long quantity;
     }
 
     public enum Action { APPROVE, RECEIVE, RELEASE, PACK, SHIP, ACCEPT_COUNT, CANCEL, UNPICK_CANCEL }
@@ -70,5 +70,10 @@ public final class Inputs {
         @NotNull public CommandState eventType;
         @Min(0) @Max(MAX_STOCK_QUANTITY) public Long observedQuantity;
         @Size(max = 240) public String detail;
+    }
+
+    public static class ReconciliationSnapshotInput {
+        @NotBlank @Pattern(regexp = "[A-Za-z0-9._:/-]{1,64}")
+        public String requestKey;
     }
 }

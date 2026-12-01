@@ -17,7 +17,8 @@ const names = {
   PUTAWAY: '上架入账', MOVE_OUT: '移出', MOVE_IN: '移入', COUNT_ADJUST: '盘点调整',
   WAVE_RELEASE: '波次释放', RELEASED: '已释放', DISPATCH: '派发', CONFIRM_COMPLETED: '确认实际完成', CONFIRM_NO_MOVEMENT: '确认未作业'
 };
-const pages = { documents: '业务单据', inventory: '库存与流水', waves: '出库波次', execution: '执行与设备', settings: '仓库与主数据' };
+const pages = { documents: '业务单据', inventory: '库存与流水', reconciliation: '库存对账',
+  waves: '出库波次', execution: '执行与设备', settings: '仓库与主数据' };
 const pageSize = 30;
 let page = 'documents';
 let warehouseId = '';
@@ -25,6 +26,9 @@ let catalog = { skus: [], locations: [], devices: [] };
 let selectedDocument = '';
 let selectedTask = '';
 let selectedWave = '';
+let selectedSnapshot = '';
+let snapshotDifferencesOnly = false;
+const savingSnapshots = new Set();
 let offsets = {};
 let revision = 0;
 
@@ -98,7 +102,7 @@ function table(headers, rows, empty) {
     el('tbody', {}, rows.map(row => el('tr', {}, row.map(cell => el('td', {}, cell ?? '—')))))));
 }
 
-function pagination(key, size) {
+function pagination(key, size, total) {
   const offset = offsets[key] || 0;
   if (!offset && size < pageSize) return null;
   const move = (direction) => () => run(async () => {
@@ -108,7 +112,7 @@ function pagination(key, size) {
   const back = button('上一页', move(-1));
   const next = button('下一页', move(1));
   back.disabled = !offset;
-  next.disabled = size < pageSize;
+  next.disabled = total === undefined ? size < pageSize : offset + size >= total;
   return el('div', { className: 'row pagination' }, back, `第 ${offset / pageSize + 1} 页`, next);
 }
 
@@ -127,7 +131,12 @@ function openPage(target) {
 
 async function refreshWarehouses() {
   const warehouses = await api('/warehouses');
-  if (!warehouses.some(item => item.id === warehouseId)) warehouseId = warehouses[0]?.id || '';
+  if (!warehouses.some(item => item.id === warehouseId)) {
+    warehouseId = warehouses[0]?.id || '';
+    selectedSnapshot = '';
+    snapshotDifferencesOnly = false;
+    offsets.snapshotHistory = offsets.snapshotLines = 0;
+  }
   warehouseSelect.replaceChildren(...(warehouses.length
     ? warehouses.map(item => el('option', { value: item.id }, `${item.code} · ${item.name}`))
     : [el('option', { value: '' }, '暂无仓库')]));
@@ -138,7 +147,13 @@ async function refreshWarehouses() {
 async function render() {
   const token = ++revision;
   if (warehouseId) {
-    const data = await api(scoped('catalog'));
+    let data;
+    try {
+      data = await api(scoped('catalog'));
+    } catch (error) {
+      if (token !== revision) return;
+      throw error;
+    }
     if (token !== revision) return;
     catalog = data;
   }
@@ -149,6 +164,7 @@ async function render() {
       el('div', { className: 'actions' }, button('配置仓库', () => run(() => openPage('settings')), ''), demoButton()));
   } else if (page === 'documents') view = await documentPage();
   else if (page === 'inventory') view = await inventoryPage();
+  else if (page === 'reconciliation') view = await reconciliationPage(token);
   else if (page === 'waves') view = await wavePage();
   else view = await executionPage();
   if (token === revision) content.replaceChildren(...[].concat(view));
@@ -166,6 +182,8 @@ function masterForm(title, resource, allowed, fieldName) {
     if (resource === '/warehouses') {
       warehouseId = created.id;
       selectedDocument = selectedTask = selectedWave = '';
+      selectedSnapshot = '';
+      snapshotDifferencesOnly = false;
       offsets = {};
       await refreshWarehouses();
     }
@@ -193,6 +211,8 @@ function demoButton() {
     warehouseId = warehouse.id;
     selectedDocument = doc.id;
     selectedTask = selectedWave = '';
+    selectedSnapshot = '';
+    snapshotDifferencesOnly = false;
     offsets = {};
     await refreshWarehouses();
     await openPage('documents');
@@ -333,6 +353,131 @@ async function inventoryPage() {
       timestamp(item.createdAt)]), '暂无库存流水'), pagination('ledger', ledger.length))];
 }
 
+async function saveReconciliation(currentWarehouseId) {
+  if (warehouseId !== currentWarehouseId || page !== 'reconciliation' || savingSnapshots.has(currentWarehouseId)) return;
+  const storageKey = `stone.reconciliation.request.${currentWarehouseId}`;
+  savingSnapshots.add(currentWarehouseId);
+  const saveButton = content.querySelector('[data-snapshot-save]');
+  if (saveButton) {
+    saveButton.disabled = true;
+    saveButton.textContent = '保存中…';
+  }
+  message('');
+  let snapshot;
+  try {
+    let requestKey = sessionStorage.getItem(storageKey);
+    if (!requestKey) {
+      requestKey = crypto.randomUUID();
+      sessionStorage.setItem(storageKey, requestKey);
+    }
+    snapshot = await api(`/warehouses/${currentWarehouseId}/inventory-reconciliation-snapshots`,
+      'POST', { requestKey });
+    sessionStorage.removeItem(storageKey);
+  } catch (error) {
+    if (warehouseId === currentWarehouseId && page === 'reconciliation') message(error.message, true);
+    return;
+  } finally {
+    savingSnapshots.delete(currentWarehouseId);
+    const currentSaveButton = content.querySelector('[data-snapshot-save]');
+    if (currentSaveButton?.dataset.snapshotSave === currentWarehouseId) {
+      currentSaveButton.disabled = false;
+      currentSaveButton.textContent = '保存当前对账';
+    }
+  }
+  if (warehouseId === currentWarehouseId && page === 'reconciliation') {
+    selectedSnapshot = snapshot.id;
+    offsets.snapshotHistory = offsets.snapshotLines = 0;
+    await run(async () => {
+      await render();
+      if (warehouseId === currentWarehouseId && page === 'reconciliation') message('已保存固定对账快照。');
+    });
+  }
+}
+
+function reconciliationState(item) {
+  if (item.consistent) return '一致';
+  if (!item.balancePresent) return '缺少余额';
+  if (!item.ledgerPresent) return '缺少流水';
+  return '数量差异';
+}
+
+async function reconciliationPage(token) {
+  const currentWarehouseId = warehouseId;
+  const differencesOnly = snapshotDifferencesOnly;
+  const path = `/warehouses/${currentWarehouseId}/inventory-reconciliation-snapshots`;
+  try {
+    const history = await api(path + `?limit=${pageSize}&offset=${offsets.snapshotHistory || 0}`);
+    if (token !== revision || warehouseId !== currentWarehouseId) return [];
+    if (!selectedSnapshot && history.length) {
+      selectedSnapshot = history[0].id;
+      offsets.snapshotLines = 0;
+    }
+    const snapshotId = selectedSnapshot;
+    const [snapshot, lines] = snapshotId ? await Promise.all([
+      api(path + '/' + snapshotId),
+      api(path + '/' + snapshotId + `/lines?limit=${pageSize}&offset=${offsets.snapshotLines || 0}`
+        + (differencesOnly ? '&differencesOnly=true' : ''))
+    ]) : [null, []];
+    if (token !== revision || warehouseId !== currentWarehouseId) return [];
+
+    const saving = savingSnapshots.has(currentWarehouseId);
+    const save = el('button', { type: 'button', disabled: saving,
+      'data-snapshot-save': currentWarehouseId, onclick: () => saveReconciliation(currentWarehouseId) },
+    saving ? '保存中…' : '保存当前对账');
+    const historyCard = card('历史快照',
+      el('p', { className: 'muted' }, '保存当前仓库余额与完整流水的对账结果，后续翻页和导出使用同一快照。'),
+      el('div', { className: 'action-bar' }, save),
+      table(['快照', '保存时间', '库存维度', '差异维度', '操作'], history.map(item => {
+        const selected = item.id === snapshotId;
+        const open = button(selected ? '已选中' : '查看', () => run(async () => {
+          if (warehouseId !== currentWarehouseId || page !== 'reconciliation') return;
+          selectedSnapshot = item.id;
+          offsets.snapshotLines = 0;
+          await render();
+        }));
+        open.disabled = selected;
+        return [el('code', { title: item.id }, item.id.slice(0, 8)), timestamp(item.createdAt),
+          item.rowCount, item.differenceCount, open];
+      }), '暂无对账快照，保存当前对账后即可查看和导出。'),
+      pagination('snapshotHistory', history.length));
+    if (!snapshot) return [historyCard];
+
+    const summary = el('dl', { className: 'snapshot-summary' },
+      el('div', {}, el('dt', {}, '保存时间'), el('dd', {}, timestamp(snapshot.createdAt))),
+      el('div', {}, el('dt', {}, '库存维度'), el('dd', {}, snapshot.rowCount)),
+      el('div', {}, el('dt', {}, '差异维度'), el('dd', {}, snapshot.differenceCount)));
+    const visibleCount = differencesOnly ? snapshot.differenceCount : snapshot.rowCount;
+    const filter = el('label', { className: 'snapshot-filter' },
+      el('input', { type: 'checkbox', checked: differencesOnly, onchange: event => run(async () => {
+        if (warehouseId !== currentWarehouseId || selectedSnapshot !== snapshotId || page !== 'reconciliation') return;
+        snapshotDifferencesOnly = event.target.checked;
+        offsets.snapshotLines = 0;
+        await render();
+      }) }), '只看差异');
+    const download = el('a', { className: 'button-link',
+      href: '/api' + path + '/' + snapshot.id + '/export.csv' + (differencesOnly ? '?differencesOnly=true' : ''),
+      download: 'stone-reconciliation-' + snapshot.id + (differencesOnly ? '-differences' : '') + '.csv' },
+    differencesOnly ? '导出差异 CSV' : '导出 CSV');
+    return [historyCard, card('对账明细',
+      el('div', { className: 'row action-bar' },
+        el('code', { className: 'snapshot-id', title: snapshot.id }, snapshot.id), download),
+      summary,
+      el('div', { className: 'row action-bar' }, filter,
+        el('span', { className: 'muted' }, `当前范围 ${differencesOnly ? '仅差异' : '全部'} · ${visibleCount} 个维度`)),
+      table(['库位', '商品', '批次', '余额在库', '流水在库', '在库差额',
+        '余额预留', '流水预留', '预留差额', '核对结果'],
+      lines.map(item => [item.locationCode || item.locationId, item.skuCode, item.batchCode || item.lotId,
+        item.onHand, item.ledgerOnHand, item.differenceOnHand, item.reserved, item.ledgerReserved,
+        item.differenceReserved, el('span', { className: 'pill',
+          'data-state': item.consistent ? 'COMPLETED' : 'EXCEPTION' }, reconciliationState(item))]),
+      differencesOnly ? '此快照没有对账差异。' : '此快照没有库存维度。'),
+      pagination('snapshotLines', lines.length, visibleCount))];
+  } catch (error) {
+    if (token !== revision || warehouseId !== currentWarehouseId) return [];
+    throw error;
+  }
+}
+
 async function wavePage() {
   const [waves, documents, detail] = await Promise.all([listing('waves'),
     api(scoped('documents') + '?limit=200'), selectedWave ? api('/waves/' + selectedWave) : null]);
@@ -437,6 +582,8 @@ for (const nav of document.querySelectorAll('nav button')) nav.addEventListener(
 warehouseSelect.addEventListener('change', () => run(async () => {
   warehouseId = warehouseSelect.value;
   selectedDocument = selectedTask = selectedWave = '';
+  selectedSnapshot = '';
+  snapshotDifferencesOnly = false;
   offsets = {};
   await render();
 }));
