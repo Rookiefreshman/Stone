@@ -9,7 +9,7 @@ import java.util.List;
 public interface InventoryRepository {
     Stock stock(String locationId, String lotId);
     List<Stock> stocks(String warehouseId, int limit, int offset);
-    List<Stock> candidates(String skuId, String lotId, String sourceId, LocalDate today);
+    List<Stock> candidates(String warehouseId, String skuId, String lotId, String sourceId, LocalDate today);
     void insertStock(Stock stock);
     void updateStock(Stock stock, long previousOnHand, long previousReserved);
     void insertLedger(Ledger ledger);

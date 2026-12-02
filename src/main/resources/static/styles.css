@@ -72,3 +72,6 @@ details > form, .pagination { margin-top: 12px; }
 
 .snapshot-filter { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .snapshot-filter input { margin: 0; accent-color: var(--brand); }
+.allocation-error { color: #81292f; }
+.allocation-blockers { padding-left: 22px; }
+.allocation-heading { margin-top: 18px; }

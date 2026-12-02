@@ -16,6 +16,7 @@
 | PUT | /devices/{deviceId}/state | {state} | Master；运行中的设备不能停用 |
 | GET / POST | /warehouses/{warehouseId}/documents | 分页 / DocumentInput | Document 列表 / Document |
 | GET | /documents/{documentId} | — | {document, lines, tasks, audit} |
+| GET | /warehouses/{warehouseId}/documents/{documentId}/allocation-preview | — | 出库释放前库存预检，契约见 OUT-02 |
 | POST | /documents/{documentId}/actions/{action} | {reason} | Document |
 | GET / POST | /warehouses/{warehouseId}/waves | 分页 / {code, priority, documentIds} | Wave 列表 / Wave |
 | GET | /waves/{waveId} | — | {wave, documents}，按波次成员顺序 |
@@ -245,3 +246,91 @@ GET /api/warehouses/{warehouseId}/inventory-reconciliation-snapshots/{snapshotId
 不能转换为布尔值的 differencesOnly 返回 400，分页校验继续使用 limit 1 至 200、offset 非负。未知或错仓快照的明细与下载返回 404，导出在启动异步响应前检查对象归属。过滤条件只影响冻结行的读取范围，不修改快照统计、业务余额、原流水或其他业务状态。当前仍为本地信任模式。
 
 工作台勾选“只看差异”后重置明细页码，切快照保留模式并归零，切仓恢复全部。下载链接与当前显示范围同步，筛选模式下文案为“导出差异 CSV”。本轮无 DDL 变更，验证结果见[交付记录](delivery-plan.md#2026-12-01-rpt-03-迭代设计与验收)。
+
+
+## OUT-02 出库释放前库存预检
+
+本轮新增接口 `GET /api/warehouses/{warehouseId}/documents/{documentId}/allocation-preview`，用于在释放任务前查看当前单据的分配建议和缺口，无请求体或分页参数。只支持 OUTBOUND 的 DRAFT、APPROVED 状态，按原明细行号返回全部 1 至 100 行。当前实现和验收状态见 [OUT-02 设计合同](iterations/out-02-allocation-preview.md)。
+
+### 预检口径
+
+预检在只读 REPEATABLE_READ 事务内读取当前单据、有效波次、候选库存和盘点冻结。checkedOn 根据一次捕获的 observedAt 取 UTC 日期，同日到期批次仍有效。候选同时限定商品和库位的仓属，遵守明细指定的批次及源位，排除过期批次、隔离位、已预留数量和源维度盘点冻结。FEFO 顺序为有日期优先、有效期、批次编码、库位编码及稳定 ID。
+
+各行按 lineNo 顺序共享 locationId、lotId 的模拟占用，前行建议数量会减少后行本次可分配量。allocatedQuantity 表示该行本次建议的数量，shortageQuantity 等于 quantity 减 allocatedQuantity。即使一行不足，也返回已找到的部分建议和缺口，并继续评估后续行。预检与实际释放复用纯领域 StockAllocator，预检不会修改候选 Stock 对象或写入任务、预留、流水、审计、快照等任一表。
+
+stockSufficient 只表示当前单据全部行的缺口均为零，canRelease 表示它同时满足已审核、未归属有效波次及库存充足的单单释放条件。草稿即使库存足够，仍需审核。有效波次存在时只能通过波次释放，当前预检只评估本单，不承诺整个波次库存足够。实际 RELEASE 仍在仓库锁内重新读取并校验，预检成功不保证后续释放一定成功。
+
+### 响应字段
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| documentId、warehouseId | UUID 字符串 | 当前预检单据及所属仓库 |
+| documentState | 枚举字符串 | 本次读取到的 DRAFT 或 APPROVED |
+| checkedOn | ISO 日期字符串 | 本次用于有效期判断的 UTC 日期 |
+| observedAt | ISO UTC 时间字符串 | 本次预检的观测标记，采用 Instant 的 Z 时区表示 |
+| stockSufficient | boolean | 当前单据所有行 shortageQuantity 均为零 |
+| canRelease | boolean | 当前读取下可执行单单释放 |
+| waveId | UUID 字符串或 null | 当前有效波次，无有效波次时为 null |
+| blockers | 字符串数组 | 阻断原因，按下表顺序组合，无阻断为 [] |
+| lines | 明细数组 | 按 lineNo 升序的逐行建议 |
+
+| blocker | 条件 |
+| --- | --- |
+| NOT_APPROVED | 单据仍为 DRAFT |
+| WAVE_ASSIGNED | 存在未取消的有效波次，需要通过波次释放 |
+| INSUFFICIENT_STOCK | 至少一行有数量缺口 |
+
+每个 lines 元素包含下列字段。
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| lineId、skuId | UUID 字符串 | 原明细和商品 |
+| lineNo | 整数 | 原单行号，也决定本次模拟分配顺序 |
+| lotId、sourceId | UUID 字符串或 null | 原明细指定的批次和源位，null 表示由合格候选选择 |
+| quantity | 整数 | 原行需求数量 |
+| allocatedQuantity、shortageQuantity | 整数 | 本次可分配数量和缺口 |
+| allocations | 建议数组 | 按候选顺序的库位批次及建议数量 |
+
+每个 allocations 元素包含 locationId、locationCode、lotId、batchCode、expiresOn 和 quantity。locationId、lotId 为 UUID 字符串，编码字段为字符串，expiresOn 为 ISO 日期或 null，quantity 为该维度建议数量。响应中的所有数量均使用普通 JSON 整数，每行需求、可分配、缺口及单次建议不超过原单行 10 亿的业务上限，可以由 JavaScript 精确表示。
+
+```json
+{
+  "documentId": "d302a82f-c5fd-4f84-9447-27ca0e0e757e",
+  "warehouseId": "e251d5c0-f6da-489d-95e6-51bb5181976c",
+  "documentState": "APPROVED",
+  "checkedOn": "2026-12-02",
+  "observedAt": "2026-12-02T02:00:00Z",
+  "stockSufficient": false,
+  "canRelease": false,
+  "waveId": null,
+  "blockers": ["INSUFFICIENT_STOCK"],
+  "lines": [
+    {
+      "lineId": "0d1dd450-17d7-43cc-87c0-ff3887b97fda",
+      "lineNo": 1,
+      "skuId": "b9ffc357-275a-42f1-a174-f55f30d9ad9e",
+      "lotId": null,
+      "sourceId": null,
+      "quantity": 5,
+      "allocatedQuantity": 4,
+      "shortageQuantity": 1,
+      "allocations": [
+        {
+          "locationId": "daefdd03-2b23-4ec6-aae4-225059467510",
+          "locationCode": "A-01",
+          "lotId": "693e79c7-ccef-4768-a77d-4590de16896b",
+          "batchCode": "BATCH-001",
+          "expiresOn": null,
+          "quantity": 4
+        }
+      ]
+    }
+  ]
+}
+```
+
+### 边界及工作台
+
+不存在或不属于路径仓库的单据返回 404 和 NOT_FOUND。其他单据类型返回 409 和 PREVIEW_UNSUPPORTED，OUTBOUND 的其他状态返回 409 和 INVALID_STATE。库存不足、未审核或有效波次归属作为成功预检响应的 blockers 返回。当前仍采用本地信任模式，仓域归属检查沿用当前资源范围，不声明已完成企业身份授权。
+
+工作台为选中且受支持的出库单显示“出库库存预检”，分别展示库存充足与单单可释放状态、逐行缺口和库位批次建议。请求失败可重试，切仓或切单后旧响应不得覆盖当前页面。预检结果只提供当前读取下的建议，原审核、释放及波次操作仍由相应业务接口处理。本轮无 DDL。最终代码在 H2 MySQL 模式、MySQL 5.7.44 与 MySQL 8.0.46 各通过 57 项回归，失败、错误及跳过均为零，真实及模拟浏览器验证通过，详见[本轮交付记录](delivery-plan.md#2026-12-02-out-02-出库库存预检)。

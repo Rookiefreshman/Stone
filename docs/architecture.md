@@ -2,7 +2,7 @@
 
 ## 设计基线与业务边界
 
-本设计以 Stone 的 `codex/warehouse-workflows` 提交 `bda51d9` 及当前工作区已完成的领域改造为基线。需求范围、模块算法、物理数据和实施顺序分别见 [需求设计](requirements.md)、[模块详设](modules.md)、[数据库详设](database.md)、[交付计划](delivery-plan.md)。运行接口见 [API 契约](api.md)。
+本设计以 Stone 的 `codex/warehouse-workflows` 提交 `bda51d9` 及当前工作区已完成的领域改造为基线。2026-12-01 的 427a6b7 已归档为 wms-rpt03-20261201，本轮 OUT-02 在 feature/outbound-allocation-preview 中独立推进，旧标签与历史归档文档保持原值。需求范围、模块算法、物理数据和实施顺序分别见 [需求设计](requirements.md)、[模块详设](modules.md)、[数据库详设](database.md)、[交付计划](delivery-plan.md)。运行接口见 [API 契约](api.md)。
 
 现阶段按常温仓、商品基本单位整数、批次追溯、同仓作业、整单收发设计。仓库是业务写入的隔离与串行化边界。一个库位批次对应一条余额，库存余额归属由库位所在仓确定，商品和批次必须属于同仓。货主维度、序列号、容器、单位换算、部分收发和跨仓在途属于后续需求，启用前需设计数据迁移及存量单据处理。
 
@@ -20,6 +20,7 @@ Stone 管理业务账、作业和执行记录。Stone Agent 通过版本化 HTTP
 | 查询 | 应用只读事务与独立汇总查询 | RPT-01 使用同一读取快照比较余额和流水，避免分页流水局部求和 |
 | 固定报表 | RPT-02 同仓锁内捕获完整结果，持久保存后分页及导出 | 快照头、维度数量和标签原子提交，后续业务变化不会改变历史报表 |
 | 差异定位 | RPT-03 在冻结明细中先筛选后分页及导出 | 明细、差异统计与 CSV 共用差异条件，缺失一侧的零净额仍可定位 |
+| 释放前预检 | OUT-02 只读事务与实际释放共用纯领域分配器 | 按行共享模拟余额说明当前建议与缺口，真实释放在仓锁中重新校验 |
 | 设备边界 | 本地模拟或人工回执 | 真实网关需补命令持久化投递、设备身份及现场恢复验收 |
 | Agent 接入 | 先实现只读适配和契约验证 | UUID、字段、仓域与来源证据需要有可验证的对应关系 |
 
@@ -63,6 +64,7 @@ flowchart TB
 | 基础资料 | MasterService | 编码规范化、类型字段组合、仓库归属、设备启停、批次日期 | WarehouseRepository |
 | 业务单据 | DocumentService | 建单约束、明细归属与数量、退货额度、单据状态机 | DocumentRepository |
 | 库存 | InventoryService | Stock 数量不变量、StockMovement 记账方向 | InventoryRepository |
+| 出库预检 | OutboundAllocationService | StockAllocator 的跨行模拟、OutboundAllocationPreview 的支持状态与阻断 | DocumentRepository、InventoryRepository、ExecutionRepository |
 | 波次 | WaveService | 同仓已审核成员、唯一编组、波次终态 | ExecutionRepository 与 DocumentRepository |
 | 执行 | ExecutionService | Task 轮次与状态、Command 回执顺序、重复内容判定 | ExecutionRepository |
 | 查询与对账 | ReadService | InventoryReconciliation 差额和一致判定 | 各领域仓储接口 |
@@ -113,6 +115,16 @@ sequenceDiagram
 建单按仓、类型和规范化外部编号去重，请求摘要保持当前协议。相同请求返回已有单据，内容冲突拒绝。设备回执按指令和 eventKey 去重，相同内容返回当前指令，旧轮次的新事件拒绝。其他业务动作重复通常返回状态冲突，调用方通过读取业务状态核实首次结果。
 
 RPT-01 的余额与流水查询在只读 REPEATABLE_READ 事务内完成，单请求返回一个读取快照。不同分页请求允许看到不同提交版本。RPT-02 将一次完整结果持久保存，历史明细分页和 CSV 导出使用同一份冻结数据。RPT-01 读取沿用只读事务，RPT-02 创建在仓锁内写报表产物，差异调查与后续业务补偿各有独立流程。
+
+## 出库释放前库存预检
+
+OUT-02 在只读 REPEATABLE_READ 中读取路径仓库中的出库草稿或已审核单。应用捕获一次 UTC checkedOn 和观测 Instant，按 line_no 顺序加载并分配当前合格候选。StockAllocator 保持框架无关，以库位和批次双字段键记录这一次预检中跨行已模拟的占用，领域对象和数据库均保持原值。
+
+预检与真实释放共享 FEFO、仓域和盘点冻结条件及分配算法。候选 SQL 同时约束商品和库位仓属，避免历史畸形余额跨仓分配。真实 reserve 每次使用新会话，因为上一行已持久化的预留会体现在下一行读取中。它逐候选检查盘点冻结，需求满足即停止后续查询；预检则收集当前行完整合格候选。真实 RELEASE 的仓库锁、写事务和失败整单或整波回滚继续承担提交一致性。
+
+结果分别给出 stockSufficient 与 canRelease，未审核、有效波次和库存不足分别构成有序阻断。当前单据的建议不代表整波库存已核定，也不保证未来释放结果。工作台按当前单据和仓库展示建议、缺口、阻断及可重试错误，旧异步响应不能覆盖新选择。
+
+预检的逐候选盘点读取在大候选集和重复行场景下有查询成本，需按代表数据测量容量。该功能无结构迁移，仍为 17 表、108 字段，身份授权及真实集成保持既有进入条件。HTTP 契约和验收边界见[设计合同](iterations/out-02-allocation-preview.md)，本轮已通过三库各 57 项回归及真实、模拟浏览器验证，未把功能通过表述为容量已验收。详见[交付记录](delivery-plan.md#2026-12-02-out-02-出库库存预检)。
 
 ## 固定对账快照与导出
 

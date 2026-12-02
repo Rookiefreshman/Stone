@@ -33,8 +33,8 @@ class InventoryRepositoryImpl implements InventoryRepository {
     }
 
     @Override
-    public List<Stock> candidates(String skuId, String lotId, String sourceId, LocalDate today) {
-        return mapper.candidates(skuId, lotId, sourceId, today).stream()
+    public List<Stock> candidates(String warehouseId, String skuId, String lotId, String sourceId, LocalDate today) {
+        return mapper.candidates(warehouseId, skuId, lotId, sourceId, today).stream()
                 .map(InventoryConverter::toDomain).collect(Collectors.toList());
     }
 

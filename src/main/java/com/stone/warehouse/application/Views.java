@@ -1,10 +1,13 @@
 package com.stone.warehouse.application;
 
 import com.stone.warehouse.domain.InventoryReconciliation;
+import com.stone.warehouse.domain.OutboundAllocationPreview;
 import com.stone.warehouse.domain.ReconciliationSnapshot;
 import com.stone.warehouse.domain.ReconciliationSnapshotLine;
+import com.stone.warehouse.domain.StockAllocator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static com.stone.warehouse.domain.WarehouseModel.*;
 
@@ -44,6 +47,27 @@ public final class Views {
         return fields("locationId", s.locationId, "locationCode", s.locationCode, "locationType", s.locationType, "skuId", s.skuId,
                 "skuCode", s.skuCode, "lotId", s.lotId, "batchCode", s.batchCode,
                 "expiresOn", s.expiresOn, "onHand", s.getOnHand(), "reserved", s.getReserved(), "available", s.available());
+    }
+
+    public static Map<String, Object> outboundAllocationPreview(OutboundAllocationPreview preview) {
+        return fields("documentId", preview.documentId, "warehouseId", preview.warehouseId,
+                "documentState", preview.documentState, "checkedOn", preview.checkedOn,
+                "observedAt", preview.observedAt, "stockSufficient", preview.stockSufficient,
+                "canRelease", preview.canRelease, "waveId", preview.waveId, "blockers", preview.blockers,
+                "lines", preview.lines.stream().map(Views::outboundAllocationLine).collect(Collectors.toList()));
+    }
+
+    private static Map<String, Object> outboundAllocationLine(OutboundAllocationPreview.LineAllocation line) {
+        return fields("lineId", line.lineId, "lineNo", line.lineNo, "skuId", line.skuId,
+                "lotId", line.lotId, "sourceId", line.sourceId, "quantity", line.quantity,
+                "allocatedQuantity", line.allocatedQuantity, "shortageQuantity", line.shortageQuantity,
+                "allocations", line.allocations.stream().map(Views::outboundAllocationPick).collect(Collectors.toList()));
+    }
+
+    private static Map<String, Object> outboundAllocationPick(StockAllocator.Pick pick) {
+        return fields("locationId", pick.locationId, "locationCode", pick.locationCode,
+                "lotId", pick.lotId, "batchCode", pick.batchCode, "expiresOn", pick.expiresOn,
+                "quantity", pick.quantity);
     }
 
     public static Map<String, Object> inventoryReconciliation(InventoryReconciliation item) {

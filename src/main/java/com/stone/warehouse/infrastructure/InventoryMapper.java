@@ -28,11 +28,12 @@ interface InventoryMapper {
     StockEntity stock(@Param("locationId") String locationId, @Param("lotId") String lotId);
 
     @Select({"<script>", STOCK_VIEW, "WHERE b.sku_id = #{skuId} AND l.location_type != 'QUARANTINE'",
+            "AND l.warehouse_id = #{warehouseId} AND k.warehouse_id = #{warehouseId}",
             "AND (b.expires_on IS NULL OR b.expires_on &gt;= #{today}) AND s.on_hand &gt; s.reserved",
             "<if test='lotId != null'>AND b.id = #{lotId}</if>",
             "<if test='sourceId != null'>AND l.id = #{sourceId}</if>",
-            "ORDER BY CASE WHEN b.expires_on IS NULL THEN 1 ELSE 0 END, b.expires_on, b.batch_code, l.code", "</script>"})
-    List<StockEntity> candidates(@Param("skuId") String skuId, @Param("lotId") String lotId,
+            "ORDER BY CASE WHEN b.expires_on IS NULL THEN 1 ELSE 0 END, b.expires_on, b.batch_code, l.code, l.id, b.id", "</script>"})
+    List<StockEntity> candidates(@Param("warehouseId") String warehouseId, @Param("skuId") String skuId, @Param("lotId") String lotId,
                                  @Param("sourceId") String sourceId, @Param("today") LocalDate today);
 
     @Insert("INSERT INTO stock (location_id, lot_id, on_hand, reserved)"

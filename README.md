@@ -2,7 +2,9 @@
 
 WMS 管业务单据和库存，WES 管波次、作业队列与派发，WCS 管工作站、指令与回执。浏览器工作台可操作入库、移库、补货、盘点、出库复核与发运、原单退货，并追踪库存流水和设备异常。
 
-当前功能归档为 **`wms-rpt03-20261201`**，发布分支为 `release/wms-rpt03-20261201`，集成目标为 `master`。完整内容见[版本功能清单](docs/releases/wms-rpt03-20261201.md)、[功能文档入口](docs/index.md)及[启动与运行指南](docs/startup.md)。
+最近已发布的功能归档为 **`wms-rpt03-20261201`**，发布分支为 `release/wms-rpt03-20261201`，集成目标为 `master`。完整内容见[版本功能清单](docs/releases/wms-rpt03-20261201.md)、[功能文档入口](docs/index.md)及[启动与运行指南](docs/startup.md)。
+
+本轮 OUT-02 在 `feature/outbound-allocation-preview` 推进出库释放前只读库存预检，显示逐行可分配量、缺口、库位批次建议及动作阻断。预检不占库存，真实释放继续在仓库锁中重新核验。2026-12-02 已完成，H2、MySQL 5.7.44 与 8.0.46 的 `clean verify` 各 57 项测试均无失败、错误或跳过，真实与模拟浏览器验证通过，详见[本轮设计合同](docs/iterations/out-02-allocation-preview.md)和[交付记录](docs/delivery-plan.md#2026-12-02-out-02-出库库存预检)。旧标签的 RPT-01 至 RPT-03 功能范围保持原值。
 
 ## 运行
 
@@ -30,6 +32,7 @@ Cloud 环境请使用空闲应用端口，例如启动时追加 `--server.port=1
 
 - [当前功能与文档入口](docs/index.md) · [本版归档清单](docs/releases/wms-rpt03-20261201.md)
 - [获取版本、构建和启动](docs/startup.md)
+- [OUT-02 出库释放前库存预检设计](docs/iterations/out-02-allocation-preview.md)
 - [需求、角色和验收条件](docs/requirements.md)
 - [概要设计与总体流程](docs/architecture.md)
 - [各模块详细设计与流程图](docs/modules.md)
@@ -44,7 +47,7 @@ Cloud 环境请使用空闲应用端口，例如启动时追加 `--server.port=1
 
 2026-12-01 已完成 RPT-02。H2、MySQL 5.7.44 和 MySQL 8.0.46 的 `clean verify` 各 46 项测试均无失败、错误或跳过，打包成功。Java 字节码版本为 52，`node --check` 和 `git diff --check` 通过。真实服务的工作台保存、分页、历史和下载以及浏览器失败重试、精度、切仓与移动布局检查通过。双 MySQL 旧 15 表种子库重复执行 V2 两次后均为 17 表，原在库 3 件、预留 1 件保持原值。完整记录见[交付计划](docs/delivery-plan.md)。
 
-本轮 RPT-03 增加“只看差异”，筛选后分页，并按当前范围下载差异 CSV。缺少任一侧的零净额维度也会显示，整份快照统计保持原值。lines 和 export.csv 的 differencesOnly 默认为 false，既有全量调用兼容。本轮没有新增数据库结构变更。2026-12-01 的 `clean verify` 在 H2、MySQL 5.7.44 与 8.0.46 各通过 49 项测试，真实与模拟接口浏览器检查通过，详见[本轮记录](docs/delivery-plan.md#2026-12-01-rpt-03-迭代设计与验收)。
+已交付的 RPT-03 增加“只看差异”，筛选后分页，并按当前范围下载差异 CSV。缺少任一侧的零净额维度也会显示，整份快照统计保持原值。lines 和 export.csv 的 differencesOnly 默认为 false，既有全量调用兼容。该轮没有新增数据库结构变更。2026-12-01 的 `clean verify` 在 H2、MySQL 5.7.44 与 8.0.46 各通过 49 项测试，真实与模拟接口浏览器检查通过，详见[本轮记录](docs/delivery-plan.md#2026-12-01-rpt-03-迭代设计与验收)。
 
 可使用 `mysql` profile 连接已有数据库。确认数据库的默认字符集为 `utf8mb4` 后执行 DDL，以支持中文仓库名称和作业记录。再设置 `STONE_DB_URL`、`STONE_DB_USER`、`STONE_DB_PASSWORD`，启动时传 `--spring.profiles.active=mysql`。生产部署前需接入身份授权、设备边缘网关，并做现场联调和容量验收。
 

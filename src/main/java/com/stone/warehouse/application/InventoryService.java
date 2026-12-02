@@ -2,11 +2,15 @@ package com.stone.warehouse.application;
 
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 import com.stone.warehouse.domain.InventoryRepository;
 import com.stone.warehouse.domain.StockMovement;
+import com.stone.warehouse.domain.StockAllocator;
 import com.stone.warehouse.domain.ExecutionRepository;
 import com.stone.warehouse.domain.WarehouseRepository;
 import static com.stone.warehouse.domain.StockMovement.RESERVE;
@@ -37,24 +41,41 @@ class InventoryService {
     }
 
     void reserve(Document document, Line line) {
+        StockAllocator allocator = new StockAllocator();
         long remaining = line.quantity;
-        for (Stock stock : inventoryRepository.candidates(line.skuId, line.lotId, line.sourceId,
-                LocalDate.now(ZoneOffset.UTC))) {
-            if (executionRepository.activeCount(document.warehouseId, stock.locationId, stock.lotId) > 0) {
+        for (Stock stock : inventoryRepository.candidates(document.warehouseId, line.skuId, line.lotId,
+                line.sourceId, LocalDate.now(ZoneOffset.UTC))) {
+            if (!sourceUnfrozen(document.warehouseId, stock)) {
                 continue;
             }
-            if (line.destinationId != null) {
-                ensureUnfrozen(document.warehouseId, line.destinationId, stock.lotId);
+            StockAllocator.Plan plan = allocator.allocate(remaining, Collections.singletonList(stock));
+            for (StockAllocator.Pick pick : plan.allocations) {
+                if (line.destinationId != null) {
+                    ensureUnfrozen(document.warehouseId, line.destinationId, pick.lotId);
+                }
+                Task task = createTask(document, line, pick.lotId, pick.locationId, pick.quantity);
+                post(task, RESERVE);
             }
-            long quantity = Math.min(remaining, stock.available());
-            Task task = createTask(document, line, stock.lotId, stock.locationId, quantity);
-            post(task, RESERVE);
-            remaining -= quantity;
+            remaining = plan.shortageQuantity;
             if (remaining == 0) {
                 return;
             }
         }
         require(false, "INSUFFICIENT_STOCK", "第 " + line.lineNo + " 行的合格可用库存不足");
+    }
+
+    List<Stock> eligibleCandidates(String warehouseId, Line line, LocalDate today) {
+        List<Stock> eligible = new ArrayList<>();
+        for (Stock stock : inventoryRepository.candidates(warehouseId, line.skuId, line.lotId, line.sourceId, today)) {
+            if (sourceUnfrozen(warehouseId, stock)) {
+                eligible.add(stock);
+            }
+        }
+        return eligible;
+    }
+
+    private boolean sourceUnfrozen(String warehouseId, Stock stock) {
+        return executionRepository.activeCount(warehouseId, stock.locationId, stock.lotId) == 0;
     }
 
     Task createTask(Document document, Line line, String lotId, String sourceId, long quantity) {

@@ -6,7 +6,7 @@
 
 当前开发环境采用 Java 8 兼容代码、Spring Boot 2.7、MyBatis 和关系数据库，默认使用 H2 MySQL 模式，MySQL 5.7 与 8.0 用于兼容回归。运行端点使用 UUID 标识，后续集成以当前接口契约为依据。字段与接口细节见接口设计和数据库设计。 [接口设计](api.md) · [数据库设计](database.md)
 
-RPT-01 库存对账查询及 RPT-02 固定对账快照、稳定分页、历史查看与 CSV 导出已经交付。RPT-03 固定快照差异筛选与差异 CSV 已完成，筛选、分页、统计及工作台状态通过三库与浏览器验收。货主、部分收发、单位换算、箱级追踪和真实设备接入列入后续规划，交付安排见迭代计划。 [交付计划](delivery-plan.md)
+RPT-01 库存对账查询及 RPT-02 固定对账快照、稳定分页、历史查看与 CSV 导出已经交付。RPT-03 固定快照差异筛选与差异 CSV 已完成，筛选、分页、统计及工作台状态通过三库与浏览器验收。本轮 OUT-02 在现有出库规则上增加释放前只读库存预检，已通过本轮三库及浏览器验证。货主、部分收发、单位换算、箱级追踪和真实设备接入列入后续规划，交付安排见迭代计划。 [交付计划](delivery-plan.md)
 
 ## 业务角色
 
@@ -31,6 +31,7 @@ RPT-01 库存对账查询及 RPT-02 固定对账快照、稳定分页、历史�
 | INV-01 | 库存余额、预留、释放和追加流水 | 已实现，库存变更由领域规则计算并在事务内记账 |
 | IN-01 | 整单收货及上架 | 已实现 |
 | OUT-01 | FEFO 分配、拣选、复核与发运 | 已实现 |
+| OUT-02 | 出库释放前库存预检与逐行分配建议 | 已完成，三库各 57 项及真实、模拟浏览器验证通过 |
 | RET-01 | 按原出库批次和发运量控制退货 | 已实现，草稿占额度、取消释放额度、重放保留原单 |
 | MOV-01 | 同仓移库与补货 | 已实现 |
 | CNT-01 | 按库位批次盘点、冻结与差异确认 | 已实现，包含快照冲突拒绝和整单调整回滚 |
@@ -65,6 +66,18 @@ RPT-01 库存对账查询及 RPT-02 固定对账快照、稳定分页、历史�
 - 主流程为按指定范围或 FEFO 分配库存，形成预留和任务，单单或整波释放，派发拣选，全部拣选完成后复核打包，交接发运时扣减在库及预留。
 - 异常包含库存不足、波次占用、设备忙、旧轮次回执和发运时批次过期。已拣作业取消需要确认实物退回原位。
 - 验收要求整波任一单失败时全部回滚。并发预留不能超出可用量，同设备同时最多一条活动指令。重复成功回执只记账一次，重复发运保留冲突结果和已提交账务。
+
+### OUT-02 出库释放前库存预检
+
+- 前置条件为路径仓库中的出库单处于 DRAFT 或 APPROVED。计划员在工作台查看当前需求、模拟可分配量、缺口及库位批次建议。
+- `GET /api/warehouses/{warehouseId}/documents/{id}/allocation-preview` 在只读 REPEATABLE_READ 事务中返回一次当前单据预检。UTC 日期 checkedOn 在用例开始时捕获一次，observedAt 为 UTC Instant。
+- 按 line_no 顺序共享同一个纯领域分配会话，以 locationId 与 lotId 组合累计模拟占用。多行不能重复使用同一余额，候选 Stock 保持原值。
+- 候选规则与实际释放相同。商品和库位均须属于目标仓，排除过期、隔离、无未预留量及源位盘点冻结。当天到期仍有效，无日期最后，指定批次和源位保持原条件，FEFO 排序最终用稳定 ID 消除并列。
+- stockSufficient 表示每行都没有缺口，canRelease 表示当前没有单单释放阻断。草稿包含 NOT_APPROVED，有效波次包含 WAVE_ASSIGNED，任一行缺货包含 INSUFFICIENT_STOCK，blockers 按此顺序组合。
+- 预检只评价当前单据，不对整波库存作出承诺。其读取不创建任务、不占库存、不写流水或其他 17 张表。真实释放仍在仓锁中重新核验，并复用相同分配算法；其他提交可能改变最终分配。
+- 单据不存在或错仓返回 404 NOT_FOUND，非出库类型返回 409 PREVIEW_UNSUPPORTED，其他状态返回 409 INVALID_STATE。草稿是可查询状态，不能将其 NOT_APPROVED 当作查询失败。
+- 工作台展示库存充足与可单单释放两个结论，以及逐行建议和阻断，失败可重试，切单或切仓时过期响应不能覆盖当前对象。原业务动作仍按服务端状态和库存规则执行。
+- 本轮无 DDL，17 表、108 字段保持一致。验收覆盖跨行共享余额、FEFO 与真实任务一致、盘点与仓域边界、所有表只读，以及预检后并发占用导致真实释放重新校验。
 
 ### MOV-01 与 WCS-01 搬运和异常恢复
 
@@ -130,6 +143,7 @@ RPT-01 库存对账查询及 RPT-02 固定对账快照、稳定分页、历史�
 | NFR-09 | RPT-02 创建按仓锁串行，快照头和完整明细原子提交，历史读取和 CSV 只使用冻结数据 |
 | NFR-10 | RPT-02 明细的数量与差额采用精确十进制字符串，CSV 保留整数原文，RPT-01 的 JSON 整数契约继续使用 |
 | NFR-11 | RPT-03 明细与 CSV 在同一差异条件下先筛选后分页，metadata 保持整份快照统计，所有读取只使用冻结数据 |
+| NFR-12 | OUT-02 使用只读事务及按单共享的内存分配会话，复用实际释放规则，读取前后全部 17 表和候选 Stock 保持原值 |
 
 RPT-01 聚合全部历史流水，累计值可能超出单次业务动作范围。查询模型使用 BigInteger 处理累计值及差额，以 JSON 整数返回并保留精度。业务正确性验收覆盖 H2、MySQL 5.7 和 MySQL 8.0，模拟回执通过后仍需按现场协议执行实机验收。
 
@@ -141,6 +155,7 @@ RPT-01 聚合全部历史流水，累计值可能超出单次业务动作范围�
 | INV-01 | 库存记账 | stock、inventory_ledger | inventory、ledger，业务动作及回执 | StockTest 及移库两侧回滚用例 |
 | IN-01 | 收货与上架 | document、document_line、task | documents、RECEIVE、commands events | 收货至上架闭环及回执重放用例 |
 | OUT-01 | 分配、复核与发运 | document、task、stock、inventory_ledger | RELEASE、PACK、SHIP、UNPICK_CANCEL | 并发 FEFO、部分拣货、重复发运与退拣用例 |
+| OUT-02 | 出库库存预检 | 只读 document、document_line、stock、lot、location、sku、活动盘点及波次关系 | allocation-preview | 6 项新增 HTTP 集成、2 项纯领域及真实、模拟浏览器验证通过，见本轮交付记录 |
 | RET-01 | 原单退货 | document.source_document_id、document_line、task | kind 为 RETURN 的 documents | DocumentLineTest 及并发退货额度、多行回滚用例 |
 | MOV-01 | 移库与补货 | document_line、task、stock、inventory_ledger | TRANSFER 或 REPLENISH、RELEASE、events | 移库双边记账与失败预留保持用例 |
 | CNT-01 | 盘点与差异确认 | task.quantity、observed_quantity、stock | COUNT、RELEASE、events、ACCEPT_COUNT | 空范围、并发冻结、多行快照冲突及重试用例 |

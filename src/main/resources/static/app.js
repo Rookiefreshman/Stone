@@ -162,7 +162,7 @@ async function render() {
   else if (!warehouseId) {
     view = card('开始仓库作业', el('p', {}, '创建仓库、商品及库位后即可建单，也可以载入示例。'),
       el('div', { className: 'actions' }, button('配置仓库', () => run(() => openPage('settings')), ''), demoButton()));
-  } else if (page === 'documents') view = await documentPage();
+  } else if (page === 'documents') view = await documentPage(token);
   else if (page === 'inventory') view = await inventoryPage();
   else if (page === 'reconciliation') view = await reconciliationPage(token);
   else if (page === 'waves') view = await wavePage();
@@ -292,13 +292,84 @@ function documentForm() {
   });
 }
 
-async function documentPage() {
-  const [rows, detail] = await Promise.all([listing('documents'),
-    selectedDocument ? api('/documents/' + selectedDocument) : null]);
+async function documentPage(token) {
+  const currentWarehouseId = warehouseId;
+  const currentDocumentId = selectedDocument;
+  let rows, detail;
+  try {
+    [rows, detail] = await Promise.all([listing('documents'),
+      currentDocumentId ? api('/documents/' + currentDocumentId) : null]);
+  } catch (error) {
+    if (token !== revision || warehouseId !== currentWarehouseId || selectedDocument !== currentDocumentId) return [];
+    throw error;
+  }
+  if (token !== revision || warehouseId !== currentWarehouseId || selectedDocument !== currentDocumentId) return [];
+  const preview = detail && detail.document.warehouseId === currentWarehouseId
+    && detail.document.kind === 'OUTBOUND' && ['DRAFT', 'APPROVED'].includes(detail.document.state)
+    ? outboundAllocationCard(token, currentWarehouseId, currentDocumentId) : null;
   return [card('单据列表', el('details', { className: 'action-bar' }, el('summary', {}, '新建单据'), documentForm()),
     table(['单号', '业务类型', '状态', '操作'], rows.map(doc => [doc.externalRef, label(doc.kind), badge(doc.state),
       button('查看', () => run(async () => { selectedDocument = doc.id; await render(); }))]), '暂无业务单据'),
-    pagination('documents', rows.length)), ...(detail ? [documentDetail(detail)] : [])];
+    pagination('documents', rows.length)), ...(detail ? [documentDetail(detail)] : []), ...(preview ? [preview] : [])];
+}
+
+function outboundAllocationCard(token, currentWarehouseId, currentDocumentId) {
+  const previewCard = card('出库库存预检', el('p', { className: 'muted' }, '正在核查当前库存…'));
+  const current = () => token === revision && warehouseId === currentWarehouseId
+    && selectedDocument === currentDocumentId && page === 'documents' && previewCard.isConnected;
+  let requestRevision = 0;
+  async function load() {
+    if (!current()) return;
+    const attempt = ++requestRevision;
+    previewCard.replaceChildren(el('h2', {}, '出库库存预检'),
+      el('p', { className: 'muted' }, '正在核查当前库存…'));
+    try {
+      const preview = await api(`/warehouses/${currentWarehouseId}/documents/${currentDocumentId}/allocation-preview`);
+      if (!current() || attempt !== requestRevision) return;
+      previewCard.replaceChildren(el('h2', {}, '出库库存预检'),
+        ...outboundAllocationContents(preview, load, current));
+    } catch (error) {
+      if (!current() || attempt !== requestRevision) return;
+      previewCard.replaceChildren(el('h2', {}, '出库库存预检'),
+        el('p', { className: 'allocation-error', role: 'alert' }, `当前预检暂不可用。${error.message}`),
+        button('重试预检', load));
+    }
+  }
+  setTimeout(load, 0);
+  return previewCard;
+}
+
+function outboundAllocationContents(preview, reload, current) {
+  const explanations = {
+    NOT_APPROVED: '单据尚未审核，请先完成审核。',
+    WAVE_ASSIGNED: '单据已归属波次，请通过所属波次释放。',
+    INSUFFICIENT_STOCK: '合格可用库存不足，请补充库存或调整出库需求。'
+  };
+  const allocations = preview.lines.flatMap(line => line.allocations.map(item => [line.lineNo,
+    sku(line.skuId), item.locationCode || item.locationId, item.batchCode || item.lotId,
+    item.expiresOn || '无到期日', item.quantity]));
+  return [
+    el('div', { className: 'row action-bar' },
+      el('span', { className: 'pill', 'data-state': preview.stockSufficient ? 'COMPLETED' : 'EXCEPTION' },
+        preview.stockSufficient ? '库存充足' : '库存不足'),
+      el('span', { className: 'pill', 'data-state': preview.canRelease ? 'COMPLETED' : 'EXCEPTION' },
+        preview.canRelease ? '可单单释放' : '暂不可单单释放'),
+      button('重新预检', reload)),
+    el('p', { className: 'muted' }, `有效期核验日（UTC） ${preview.checkedOn}。预检不占用库存，实际释放时会重新核验。`),
+    el('p', { className: 'muted' }, '本次仅预检当前单据，不代表整个波次的库存结果。'),
+    preview.blockers.length ? el('ul', { className: 'allocation-blockers' },
+      preview.blockers.map(code => el('li', {}, explanations[code] || '存在待处理的释放条件。'))) : null,
+    preview.waveId ? el('div', { className: 'action-bar' }, button('查看所属波次', () => run(async () => {
+      if (!current()) return;
+      selectedWave = preview.waveId;
+      await openPage('waves');
+    }))) : null,
+    table(['行', '商品', '需求', '本次可分配', '缺口'], preview.lines.map(line => [line.lineNo,
+      sku(line.skuId), line.quantity, line.allocatedQuantity,
+      line.shortageQuantity ? el('strong', { className: 'allocation-error' }, line.shortageQuantity) : 0]), '暂无预检明细'),
+    el('h3', { className: 'allocation-heading' }, '建议库位与批次'),
+    table(['行', '商品', '库位', '批次', '有效期', '建议数量'], allocations, '暂无可分配的库位批次建议。')
+  ].filter(Boolean);
 }
 
 function documentDetail(detail) {

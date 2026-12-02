@@ -17,6 +17,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -1392,6 +1395,221 @@ class WarehouseFlowTest {
         postJson(scoped("waves"), body("code", "WAVE-REPLAN", "priority", 1, "documentIds", new String[] {waiting}));
     }
 
+    @Test
+    void previewsSharedLineAvailabilityWithoutWritingAndRejectsPartialRelease() throws Exception {
+        receipt("PO-PREVIEW-SHARED", "B1", null, 5);
+        String outbound = create("OUTBOUND", "SO-PREVIEW-SHARED", null,
+                line(null, null, null, 4), line(null, null, null, 4));
+        action(outbound, "APPROVE");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        JsonNode preview = allocationPreview(outbound);
+
+        assertThat(preview.get("documentId").asText()).isEqualTo(outbound);
+        assertThat(preview.get("warehouseId").asText()).isEqualTo(warehouse);
+        assertThat(preview.get("documentState").asText()).isEqualTo("APPROVED");
+        assertThat(preview.get("stockSufficient").asBoolean()).isFalse();
+        assertThat(preview.get("canRelease").asBoolean()).isFalse();
+        assertThat(preview.get("blockers")).hasSize(1);
+        assertThat(preview.at("/blockers/0").asText()).isEqualTo("INSUFFICIENT_STOCK");
+        assertThat(LocalDate.parse(preview.get("checkedOn").asText())).isEqualTo(LocalDate.now(ZoneOffset.UTC));
+        assertThat(Instant.parse(preview.get("observedAt").asText())).isNotNull();
+        assertThat(preview.get("lines")).hasSize(2);
+        assertThat(preview.at("/lines/0/lineNo").asInt()).isEqualTo(1);
+        assertThat(preview.at("/lines/0/allocatedQuantity").asLong()).isEqualTo(4);
+        assertThat(preview.at("/lines/0/shortageQuantity").asLong()).isZero();
+        assertThat(preview.at("/lines/1/lineNo").asInt()).isEqualTo(2);
+        assertThat(preview.at("/lines/1/allocatedQuantity").asLong()).isEqualTo(1);
+        assertThat(preview.at("/lines/1/shortageQuantity").asLong()).isEqualTo(3);
+        assertThat(allTableSnapshot()).isEqualTo(before);
+
+        actionResult(outbound, "RELEASE").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        assertThat(detail(outbound).get("tasks")).isEmpty();
+        assertThat(state(outbound)).isEqualTo("APPROVED");
+        assertStock(storage, "B1", 5, 0);
+    }
+
+    @Test
+    void previewsFefoAndExplicitSourcesExactlyAsActualReleaseAllocates() throws Exception {
+        String today = LocalDate.now(ZoneOffset.UTC).toString();
+        receipt("PO-PREVIEW-TODAY", "TODAY", today, 3);
+        receipt("PO-PREVIEW-LATER", "LATER", "2099-12-01", 4);
+        receipt("PO-PREVIEW-NOEXP", "NOEXP", null, 5);
+        String atPicking = create("INBOUND", "PO-PREVIEW-PICKING", null, line("NOEXP", null, picking, 2));
+        action(atPicking, "APPROVE");
+        action(atPicking, "RECEIVE");
+        finish(task(atPicking), null);
+        String outbound = create("OUTBOUND", "SO-PREVIEW-FEFO", null,
+                line(null, null, null, 8), line("NOEXP", storage, null, 3), line("NOEXP", picking, null, 2));
+        action(outbound, "APPROVE");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        JsonNode preview = allocationPreview(outbound);
+
+        assertThat(preview.get("stockSufficient").asBoolean()).isTrue();
+        assertThat(preview.get("canRelease").asBoolean()).isTrue();
+        assertThat(preview.get("blockers")).isEmpty();
+        assertThat(preview.at("/lines/0/allocations")).hasSize(3);
+        assertThat(preview.at("/lines/0/allocations/0/batchCode").asText()).isEqualTo("TODAY");
+        assertThat(preview.at("/lines/0/allocations/0/expiresOn").asText()).isEqualTo(today);
+        assertThat(preview.at("/lines/0/allocations/0/quantity").asLong()).isEqualTo(3);
+        assertThat(preview.at("/lines/0/allocations/1/batchCode").asText()).isEqualTo("LATER");
+        assertThat(preview.at("/lines/0/allocations/1/quantity").asLong()).isEqualTo(4);
+        assertThat(preview.at("/lines/0/allocations/2/batchCode").asText()).isEqualTo("NOEXP");
+        assertThat(preview.at("/lines/0/allocations/2/expiresOn").isNull()).isTrue();
+        assertThat(preview.at("/lines/0/allocations/2/quantity").asLong()).isEqualTo(1);
+        assertThat(preview.at("/lines/1/allocations/0/locationId").asText()).isEqualTo(storage);
+        assertThat(preview.at("/lines/1/allocations/0/batchCode").asText()).isEqualTo("NOEXP");
+        assertThat(preview.at("/lines/2/allocations/0/locationId").asText()).isEqualTo(picking);
+        assertThat(preview.at("/lines/2/allocations/0/quantity").asLong()).isEqualTo(2);
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        List<String> suggested = new ArrayList<>();
+        for (JsonNode line : preview.get("lines")) {
+            for (JsonNode allocation : line.get("allocations")) {
+                suggested.add(line.get("lineId").asText() + "|" + allocation.get("locationId").asText()
+                        + "|" + allocation.get("lotId").asText() + "|" + allocation.get("quantity").asLong());
+            }
+        }
+
+        action(outbound, "RELEASE");
+
+        List<String> released = new ArrayList<>();
+        for (JsonNode task : detail(outbound).get("tasks")) {
+            released.add(task.get("lineId").asText() + "|" + task.get("sourceId").asText()
+                    + "|" + task.get("lotId").asText() + "|" + task.get("quantity").asLong());
+        }
+        assertThat(released).containsExactlyInAnyOrderElementsOf(suggested);
+        assertStock(storage, "TODAY", 3, 3);
+        assertStock(storage, "LATER", 4, 4);
+        assertStock(storage, "NOEXP", 5, 4);
+        assertStock(picking, "NOEXP", 2, 2);
+    }
+
+    @Test
+    void excludesExpiredQuarantineAndCountFrozenStockFromPreviewAndRelease() throws Exception {
+        receipt("PO-PREVIEW-EXPIRED", "EXPIRED", "2000-01-01", 20);
+        receipt("PO-PREVIEW-FROZEN", "FROZEN", null, 4);
+        receipt("PO-PREVIEW-GOOD", "GOOD", null, 2);
+        String isolated = create("INBOUND", "PO-PREVIEW-ISOLATED", null, line("ISOLATED", null, quarantine, 20));
+        action(isolated, "APPROVE");
+        action(isolated, "RECEIVE");
+        finish(task(isolated), null);
+        String count = create("COUNT", "CT-PREVIEW-FROZEN", null, line("FROZEN", storage, null, null));
+        action(count, "APPROVE");
+        action(count, "RELEASE");
+        String outbound = create("OUTBOUND", "SO-PREVIEW-ELIGIBLE", null, line(null, null, null, 3));
+        action(outbound, "APPROVE");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        JsonNode preview = allocationPreview(outbound);
+
+        assertThat(preview.get("stockSufficient").asBoolean()).isFalse();
+        assertThat(preview.at("/lines/0/allocatedQuantity").asLong()).isEqualTo(2);
+        assertThat(preview.at("/lines/0/shortageQuantity").asLong()).isEqualTo(1);
+        assertThat(preview.at("/lines/0/allocations")).hasSize(1);
+        assertThat(preview.at("/lines/0/allocations/0/batchCode").asText()).isEqualTo("GOOD");
+        assertThat(preview.at("/lines/0/allocations/0/locationId").asText()).isEqualTo(storage);
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        actionResult(outbound, "RELEASE").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+        assertThat(allTableSnapshot()).isEqualTo(before);
+    }
+
+    @Test
+    void ignoresMalformedBalancesAtAnotherWarehousesLocation() throws Exception {
+        receipt("PO-PREVIEW-SCOPE", "B1", null, 1);
+        String occupied = create("OUTBOUND", "SO-PREVIEW-OCCUPIED", null, line("B1", storage, null, 1));
+        action(occupied, "APPROVE");
+        action(occupied, "RELEASE");
+        String lot = jdbc.queryForObject("SELECT id FROM lot WHERE sku_id = ? AND batch_code = 'B1'", String.class, sku);
+        String other = id(postJson("/api/warehouses", body("code", "P-" + java.util.UUID.randomUUID(), "name", "其他仓")));
+        String foreign = id(postJson("/api/warehouses/" + other + "/locations",
+                body("code", "PRIVATE", "name", "外仓库位", "locationType", "STORAGE")));
+        jdbc.update("INSERT INTO stock (location_id, lot_id, on_hand, reserved) VALUES (?, ?, 99, 0)", foreign, lot);
+        String outbound = create("OUTBOUND", "SO-PREVIEW-SCOPE", null, line(null, null, null, 2));
+        action(outbound, "APPROVE");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        JsonNode preview = allocationPreview(outbound);
+
+        assertThat(preview.get("stockSufficient").asBoolean()).isFalse();
+        assertThat(preview.at("/lines/0/allocatedQuantity").asLong()).isZero();
+        assertThat(preview.at("/lines/0/shortageQuantity").asLong()).isEqualTo(2);
+        assertThat(preview.at("/lines/0/allocations")).isEmpty();
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        actionResult(outbound, "RELEASE").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT reserved FROM stock WHERE location_id = ? AND lot_id = ?",
+                Long.class, foreign, lot)).isZero();
+    }
+
+    @Test
+    void distinguishesStockSufficiencyFromApprovalAndWaveReleaseEligibility() throws Exception {
+        receipt("PO-PREVIEW-BLOCKERS", "B1", null, 10);
+        String outbound = create("OUTBOUND", "SO-PREVIEW-BLOCKERS", null, line(null, null, null, 2));
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+        JsonNode draft = allocationPreview(outbound);
+        assertThat(draft.get("stockSufficient").asBoolean()).isTrue();
+        assertThat(draft.get("canRelease").asBoolean()).isFalse();
+        assertThat(draft.get("blockers")).hasSize(1);
+        assertThat(draft.at("/blockers/0").asText()).isEqualTo("NOT_APPROVED");
+        assertThat(draft.get("waveId").isNull()).isTrue();
+        assertThat(allTableSnapshot()).isEqualTo(before);
+
+        action(outbound, "APPROVE");
+        assertThat(allocationPreview(outbound).get("canRelease").asBoolean()).isTrue();
+        String wave = id(postJson(scoped("waves"), body("code", "PREVIEW-WAVE", "priority", 5,
+                "documentIds", new String[] {outbound})));
+        JsonNode assigned = allocationPreview(outbound);
+        assertThat(assigned.get("stockSufficient").asBoolean()).isTrue();
+        assertThat(assigned.get("canRelease").asBoolean()).isFalse();
+        assertThat(assigned.get("waveId").asText()).isEqualTo(wave);
+        assertThat(assigned.get("blockers")).hasSize(1);
+        assertThat(assigned.at("/blockers/0").asText()).isEqualTo("WAVE_ASSIGNED");
+        actionResult(outbound, "RELEASE").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WAVE_ASSIGNED"));
+
+        String inbound = create("INBOUND", "PO-PREVIEW-UNSUPPORTED", null, line("B1", null, storage, 1));
+        http.perform(get(scoped("documents/") + inbound + "/allocation-preview"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PREVIEW_UNSUPPORTED"));
+        http.perform(get(scoped("documents/") + java.util.UUID.randomUUID() + "/allocation-preview"))
+                .andExpect(status().isNotFound());
+        http.perform(get("/api/warehouses/" + java.util.UUID.randomUUID() + "/documents/" + outbound + "/allocation-preview"))
+                .andExpect(status().isNotFound());
+        postJson("/api/waves/" + wave + "/actions/CANCEL", body("reason", "核验取消波次"));
+        action(outbound, "RELEASE");
+        http.perform(get(scoped("documents/") + outbound + "/allocation-preview"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("INVALID_STATE"));
+    }
+
+    @Test
+    void revalidatesAvailabilityWhenAnotherOrderReservesAfterPreview() throws Exception {
+        receipt("PO-PREVIEW-RECHECK", "B1", null, 8);
+        String outbound = create("OUTBOUND", "SO-PREVIEW-RECHECK", null, line(null, null, null, 6));
+        action(outbound, "APPROVE");
+        assertThat(allocationPreview(outbound).get("canRelease").asBoolean()).isTrue();
+        String competing = create("OUTBOUND", "SO-PREVIEW-COMPETING", null, line(null, null, null, 4));
+        action(competing, "APPROVE");
+        action(competing, "RELEASE");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+        JsonNode current = allocationPreview(outbound);
+        assertThat(current.get("stockSufficient").asBoolean()).isFalse();
+        assertThat(current.at("/lines/0/allocatedQuantity").asLong()).isEqualTo(4);
+        assertThat(current.at("/lines/0/shortageQuantity").asLong()).isEqualTo(2);
+        assertThat(allTableSnapshot()).isEqualTo(before);
+
+        actionResult(outbound, "RELEASE").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+
+        assertThat(detail(outbound).get("tasks")).isEmpty();
+        assertThat(state(outbound)).isEqualTo("APPROVED");
+        assertStock(storage, "B1", 8, 4);
+        assertThat(allTableSnapshot()).isEqualTo(before);
+    }
+
     private String master(String path, String code, String name, String type, String value) throws Exception {
         Map<String, Object> data = body("code", code, "name", name);
         if (type != null) data.put(type, value);
@@ -1451,6 +1669,10 @@ class WarehouseFlowTest {
             }
         }
         throw new AssertionError("库存余额不存在 " + batch);
+    }
+
+    private JsonNode allocationPreview(String documentId) throws Exception {
+        return getJson(scoped("documents/") + documentId + "/allocation-preview");
     }
 
     private String scoped(String path) { return "/api/warehouses/" + warehouse + "/" + path; }

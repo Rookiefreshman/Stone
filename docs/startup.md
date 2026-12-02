@@ -1,16 +1,28 @@
 # 启动与运行指南
 
-本指南对应 `wms-rpt03-20261201`。应用为一个 Spring Boot 服务，静态工作台和 API 同源提供，前端不需要单独构建。完整功能及文档入口见[文档清单](index.md)。
+本指南同时说明本轮 OUT-02 和历史归档的获取方式，运行命令及数据库准备相同。OUT-02 的实现来源为 `feature/outbound-allocation-preview`，本轮最终验证与集成状态见[交付记录](delivery-plan.md#2026-12-02-out-02-出库库存预检)。应用为一个 Spring Boot 服务，静态工作台和 API 同源提供，前端不需要单独构建。完整功能及文档入口见[文档清单](index.md)。
 
-## 获取对应版本
+## 获取本轮 OUT-02 版本
 
 ```bash
-git clone --branch wms-rpt03-20261201 https://github.com/Rookiefreshman/Stone.git Stone
-cd Stone
+git clone --branch feature/outbound-allocation-preview https://github.com/Rookiefreshman/Stone.git Stone-out-02
+cd Stone-out-02
+git branch --show-current
+```
+
+本轮需要查看出库库存预检时使用这组命令。分支名标识本轮实现来源，实际 master 集成及远程引用以交付结果为准。
+
+## 复现历史归档（可选）
+
+下面的方式用于复现 RPT-03 及此前功能，旧标签不包含 OUT-02。与上一组获取命令二选一，分别从目标父目录运行，目录名保持不同。
+
+```bash
+git clone --branch wms-rpt03-20261201 https://github.com/Rookiefreshman/Stone.git Stone-rpt03
+cd Stone-rpt03
 git describe --tags --exact-match
 ```
 
-按标签克隆用于复现固定版本。需要继续开发时可从该版本创建自己的分支。发布分支为 `release/wms-rpt03-20261201`，标签固定归档提交，`master` 用于后续集成。
+按标签克隆得到固定归档。需要继续开发时可从该版本创建自己的分支。归档发布分支为 `release/wms-rpt03-20261201`，旧标签保持原值，`master` 用于后续集成。
 
 ## 环境与构建
 
@@ -26,7 +38,7 @@ mvn -version
 mvn -B -C -ntp clean verify
 ```
 
-正常结果为 49 项测试通过，并生成 `target/stone-warehouse-0.1.0-SNAPSHOT.jar`。归档标签用于版本定位，POM 当前仍使用 `0.1.0-SNAPSHOT`，JAR 文件名与标签名不同。默认测试使用内存 H2，与下面运行时的 H2 文件库分开。
+本轮 OUT-02 已在三库分别通过 57 项测试，旧归档版本的已验证结果为 49 项测试通过。两轮证据分别记录，当前详细结果见[OUT-02 交付记录](delivery-plan.md#2026-12-02-out-02-出库库存预检)。构建生成 `target/stone-warehouse-0.1.0-SNAPSHOT.jar`。归档标签用于版本定位，POM 当前仍使用 `0.1.0-SNAPSHOT`，JAR 文件名与标签名不同。默认测试使用内存 H2，与下面运行时的 H2 文件库分开。
 
 ## 本地 H2 启动
 
@@ -81,7 +93,7 @@ java -jar target/stone-warehouse-0.1.0-SNAPSHOT.jar --spring.profiles.active=mys
 mysql -h 127.0.0.1 -P 3306 -u root -p stone < src/main/resources/db/migration/V2__reconciliation_snapshots.sql
 ```
 
-V2 只新增两张快照表，保留原业务记录，重复执行不会重复建表。它不会修正已存在同名表的字段差异。已经完成 RPT-02、具备正确 17 表结构的库，升级 RPT-03 不需要新的 DDL。更早或来自其他分支的结构先按[数据库升级步骤](database.md#8-mysql-初建与现库升级)比对，不能直接推定兼容。
+V2 只新增两张快照表，保留原业务记录，重复执行不会重复建表。它不会修正已存在同名表的字段差异。已经完成 RPT-02、具备正确 17 表结构的库，升级 RPT-03 或本轮 OUT-02 均不需要新的 DDL。更早或来自其他分支的结构先按[数据库升级步骤](database.md#8-mysql-初建与现库升级)比对，不能直接推定兼容。
 
 ## 验证业务与对账
 
@@ -90,6 +102,8 @@ V2 只新增两张快照表，保留原业务记录，重复执行不会重复�
 3. 进入“库存对账”，保存当前结果，检查历史快照、数量和差异数，分页并下载 CSV。
 4. 勾选“只看差异”，检查当前范围及差异 CSV。正常业务闭环通常没有差异，此时空明细和只有表头的差异 CSV 均为正常结果。
 5. 保存快照后继续作业，再查看旧快照和新快照，确认旧结果稳定、新结果反映后续变化。
+
+在 OUT-02 开发版本中，可以打开出库草稿或已审核单查看“出库库存预检”，核对需求、可分配量、缺口及库位批次建议。草稿库存足够仍需审核，有效波次成员需通过波次释放。该读取不占库存，实际释放重新校验。此功能不包含在旧归档标签中，接口及验收边界见[本轮设计](iterations/out-02-allocation-preview.md)。
 
 API 的成功探测可读取 `/api/warehouses`。本项目未配置 Actuator，不使用 `/actuator/health` 作为现成的健康检查接口。
 

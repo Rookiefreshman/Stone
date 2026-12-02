@@ -19,6 +19,7 @@
 | 持久化版本 | schema.sql 用于新库初建，已有库通过人工执行版本化增量脚本升级，当前没有自动迁移执行器 |
 | RPT-01 | 实时只读对账沿用原有 15 张业务表，不生成报表持久数据 |
 | RPT-02 | 新增快照头与冻结明细，保存一次对账结果供稳定翻页和 CSV 导出 |
+| OUT-02 | 出库释放前库存预检只读现有业务数据，按行模拟分配，本轮无 DDL |
 
 表中“无”表示建表文件没有显式默认值。“NULL”表示可空列未赋值时按数据库空值处理。主键列均不可空。应用对新请求执行领域校验，恢复已有行时保留原始值，发现异常数据后由业务校验和对账揭示。
 
@@ -356,7 +357,7 @@ DECIMAL(65, 0) 承接 MySQL SUM 的精确结果，读取时经 BigDecimal 转为
 | inventory_reconciliation_snapshot | ix_reconciliation_snapshot_board(warehouse_id, created_at, id) | 仓内历史快照按 created_at 降序、id 升序分页 |
 | inventory_reconciliation_snapshot_line | PRIMARY KEY(snapshot_id, location_id, lot_id) | 按快照读取固定维度，location_id 与 lot_id 升序分页或分批导出 |
 
-候选库存按有效期、批次编码、库位编码 FEFO 排序，无日期放最后。隔离库位和过期批次被过滤，盘点冻结由应用逐维度确认。性能优化须基于真实 MySQL 的 EXPLAIN、数据分布和峰值测试，不把声明索引等同于整条联表 SQL 已走最优路径。
+候选库存同时限定商品与库位仓属，按有效期、批次编码、库位编码及稳定 ID 进行 FEFO 排序，无日期放最后。指定批次或源位时保持该限制，隔离库位、过期批次和已预留数量不参与，盘点冻结由应用逐维度确认。性能优化须基于真实 MySQL 的 EXPLAIN、数据分布和峰值测试，不把声明索引等同于整条联表 SQL 已走最优路径。
 
 ## 5. 库存记账矩阵
 
@@ -410,6 +411,24 @@ q 表示正作业量。所有余额更新与对应流水在同一业务事务提
 | 盘点调整 | 余额维度、任务归属、快照、预留和实盘量全部通过后才能记账 |
 
 外键未覆盖的跨表组合在数据导入、结构升级和恢复演练中也须检查。直接写库可能绕过仓锁和应用校验，所有数据修正应有真实业务依据并保留操作记录。
+
+### 6.3 OUT-02 出库预检与分配复用
+
+OUT-02 使用 document、document_line、stock、lot、sku、location、task、outbound_wave 和 wave_document 等现有数据，当前物理模型保持 17 张表、108 个字段。预检结果仅在本次请求内构建，不新增表、字段或索引，不需要执行新迁移。
+
+OutboundAllocationService 在只读 REPEATABLE_READ 事务内先按单据 ID 加载对象，验证 document.warehouse_id 与路径仓库一致，随后判断 OUTBOUND 及 DRAFT、APPROVED 状态。应用只读取仓储端口，通过行对象、Converter 和领域模型进行转换，接口响应由 Views 显式组装。未知或错仓对象返回 NOT_FOUND，其他类型和状态分别返回 PREVIEW_UNSUPPORTED、INVALID_STATE。
+
+候选库存联表同时约束 location.warehouse_id 和 sku.warehouse_id 等于单据仓库，避免历史异常 stock 把本仓商品与外仓库位组合后被选中。沿用 expires_on 为空或不早于 checkedOn、location_type 非 QUARANTINE、on_hand 大于 reserved，以及明细指定 lot_id、source_id 的条件。有效期按单次 observedAt 对应的 UTC checkedOn 判断，当日到期仍有效。SQL 保持 MySQL 5.7 能力，最终按有效期空值最后、有效期、批次编码、库位编码及稳定 ID 排序，源维度 activeCount 大于零的候选由应用排除。
+
+纯领域 StockAllocator 依据既定候选顺序计算建议，不修改 Stock 对象。预检按 document_line.line_no 升序共享一份分配会话，以 location_id + lot_id 保存本次已模拟占用。每行先扣除前行模拟占用，再计算该行的 allocatedQuantity、shortageQuantity 和各维度建议，避免同一余额在多行中被重复承诺。数量不足仍保留部分建议，并继续核查后续行。
+
+实际释放复用同一分配算法，仍遵守第 6.1 节仓锁、READ_COMMITTED、余额旧值比较和原子记账约束。实际流程逐行持久预留后，下行候选已经反映前行预留，因此每个实际行使用新的会话，避免再次扣除模拟量。实际 reserve 逐候选查询源盘点冻结，并在满足需求后停止后续查询；预检则收集当前行完整合格候选后模拟。移库、补货继续保留目标盘点冻结校验。预检不占用库存，之后发生的其他业务提交可改变实际释放结果，释放时重新查询并校验。
+
+预检按候选逐条核查源维度 activeCount，候选量大或多行重复扫描时有相应读取成本。该迭代不以功能测试宣称容量已验收，代表性数据规模、查询计划和实际延迟需独立测量。
+
+stockSufficient 表示本单全部行无缺口；canRelease 还要求已审核且没有有效波次。未取消波次通过 activeWave 返回，当前预检只核查这一张单据，不代替整波的按成员顺序原子释放。blockers 按 NOT_APPROVED、WAVE_ASSIGNED、INSUFFICIENT_STOCK 组合，波次 ID 仅用于说明当前业务归属。
+
+验收需比较预检前后全部 17 张表保持原值，并覆盖共享余额、FEFO、指定条件、隔离及过期排除、盘点冻结、异常跨仓余额、实际释放建议一致及库存变化后重新校验。本轮最终代码在 H2 MySQL 模式、MySQL 5.7.44 与 MySQL 8.0.46 各通过 57 项回归，失败、错误及跳过均为零，包含全部 17 表只读验证。RPT-01、RPT-02 和 RPT-03 的历史证据继续保留，结果见[本轮交付记录](delivery-plan.md#2026-12-02-out-02-出库库存预检)。接口字段见 [OUT-02 契约](api.md#out-02-出库释放前库存预检)，需求与验收见 [设计合同](iterations/out-02-allocation-preview.md)。
 
 ## 7. 库存对账与固定快照设计
 
