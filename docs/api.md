@@ -44,6 +44,12 @@
 - 审核、收货、取消、释放、确认差异、复核和异常核对要求 reason，1–240 字符，用于记录现场证据。退拣取消须写明已返原位及核对依据。
 - 回执编号 1–64 位，字符集与外部编号相同。STARTED 后才能 SUCCEEDED；FAILED 允许从 SENT/STARTED 提交且 detail 必填。盘点成功或核对确认已盘必须填 observedQuantity，整数 0–1,000,000,000,000。其他回执省略此字段。
 
+### 整数输入边界
+
+请求中的 quantity、observedQuantity 和 priority 应使用 JSON 整数。服务端关闭浮点向整数转换，`1.9` 和 `1.0` 这类 JSON 浮点 token 均返回 400 INVALID_INPUT，不再静默截断后进入业务处理。该修复只关闭浮点截断，不调整其他既有标量转换策略。
+
+整数是否为 0 仍由对应业务约束决定。普通单据 quantity 必须为正，盘点计划省略 quantity；实盘 observedQuantity 可以为整数 0，priority 可以在 0 至 100 内取整数。RPT-02/RPT-03 快照响应的精确数量仍为十进制字符串，本次请求校验修复不改变该响应契约。复现与回归范围见[真实页面验收](acceptance/2026-12-10.md)。
+
 | document.kind | batchCode | sourceId | destinationId | 其他 |
 | --- | --- | --- | --- | --- |
 | INBOUND | 必填 | 省略 | 必填 | 可填 expiresOn；首次入库定义批次 |

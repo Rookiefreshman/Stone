@@ -6,6 +6,8 @@ WMS 管业务单据和库存，WES 管波次、作业队列与派发，WCS 管�
 
 本轮 OUT-02 在 `feature/outbound-allocation-preview` 推进出库释放前只读库存预检，显示逐行可分配量、缺口、库位批次建议及动作阻断。预检不占库存，真实释放继续在仓库锁中重新核验。2026-12-02 已完成，H2、MySQL 5.7.44 与 8.0.46 的 `clean verify` 各 57 项测试均无失败、错误或跳过，真实与模拟浏览器验证通过，详见[本轮设计合同](docs/iterations/out-02-allocation-preview.md)和[交付记录](docs/delivery-plan.md#2026-12-02-out-02-出库库存预检)。旧标签的 RPT-01 至 RPT-03 功能范围保持原值。
 
+2026-12-10 已完成真实 MySQL 8.0.46 服务的页面验收闭环，主流程 16 个检查点和异常流程 8 个阶段通过，四类小数输入被服务端拒绝，长仓库名称下 360、390、768px 的选仓和下载通过。今日 H2 `clean verify` 60 项无失败、错误或跳过，独立 SQL 核对两 UI 仓的余额、预留、流水及状态一致。完整范围见[验收矩阵和证据](docs/acceptance/2026-12-10.md)，复现方式见[页面与接口验收脚本](scripts/acceptance/README.md)。设备仍使用模拟回执，现场业务假设和上线专项单独列出。
+
 ## 运行
 
 需要 JDK 8 或以上和 Maven。项目编译目标为 Java 8 字节码。
@@ -32,6 +34,7 @@ Cloud 环境请使用空闲应用端口，例如启动时追加 `--server.port=1
 
 - [当前功能与文档入口](docs/index.md) · [本版归档清单](docs/releases/wms-rpt03-20261201.md)
 - [获取版本、构建和启动](docs/startup.md)
+- [真实页面验收矩阵](docs/acceptance/2026-12-10.md) · [脚本与证据生成](scripts/acceptance/README.md)
 - [OUT-02 出库释放前库存预检设计](docs/iterations/out-02-allocation-preview.md)
 - [需求、角色和验收条件](docs/requirements.md)
 - [概要设计与总体流程](docs/architecture.md)

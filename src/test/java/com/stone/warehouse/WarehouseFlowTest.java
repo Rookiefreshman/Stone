@@ -71,6 +71,68 @@ class WarehouseFlowTest {
     }
 
     @Test
+    void rejectsFractionalDocumentQuantitiesAndWavePriorities() throws Exception {
+        String outbound = create("OUTBOUND", "SO-INTEGER-PRIORITY", null, line(null, null, null, 1));
+        action(outbound, "APPROVE");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        request(scoped("documents"), doc("INBOUND", "PO-FRACTIONAL", null,
+                body("skuId", sku, "batchCode", "B-FRACTIONAL", "destinationId", storage, "quantity", 1.9)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+        request(scoped("waves"), body("code", "WAVE-FRACTIONAL", "priority", 1.9,
+                "documentIds", new String[] {outbound}))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+
+        assertThat(allTableSnapshot()).isEqualTo(before);
+    }
+
+    @Test
+    void rejectsFractionalCountEventsWithoutChangingState() throws Exception {
+        receipt("PO-INTEGER-EVENT", "B1", null, 5);
+        String count = create("COUNT", "COUNT-INTEGER-EVENT", null, line("B1", storage, null, null));
+        action(count, "APPROVE");
+        action(count, "RELEASE");
+        String countTask = task(count);
+        String command = dispatch(countTask, device);
+        event(command, "start", "STARTED", null, null);
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        request("/api/commands/" + command + "/events",
+                body("eventKey", "fractional", "eventType", "SUCCEEDED", "observedQuantity", 1.9))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        event(command, "integer-zero", "SUCCEEDED", 0, null);
+        assertThat(getJson("/api/tasks/" + countTask).at("/task/observedQuantity").asLong()).isZero();
+        action(count, "ACCEPT_COUNT");
+        assertStock(storage, "B1", 0, 0);
+    }
+
+    @Test
+    void rejectsFractionalCountReconciliationWithoutChangingState() throws Exception {
+        receipt("PO-INTEGER-RECONCILE", "B1", null, 5);
+        String count = create("COUNT", "COUNT-INTEGER-RECONCILE", null, line("B1", storage, null, null));
+        action(count, "APPROVE");
+        action(count, "RELEASE");
+        String countTask = task(count);
+        String command = dispatch(countTask, device);
+        event(command, "start", "STARTED", null, null);
+        event(command, "failed", "FAILED", null, "盘点设备结果需要人工核对");
+        Map<String, List<Map<String, Object>>> before = allTableSnapshot();
+
+        request("/api/tasks/" + countTask + "/reconcile",
+                body("completed", true, "observedQuantity", 1.9, "reason", "小数实盘不应被截断"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+
+        assertThat(allTableSnapshot()).isEqualTo(before);
+        postJson("/api/tasks/" + countTask + "/reconcile",
+                body("completed", true, "observedQuantity", 0, "reason", "实物已核对为空位"));
+        assertThat(getJson("/api/tasks/" + countTask).at("/task/observedQuantity").asLong()).isZero();
+        action(count, "ACCEPT_COUNT");
+        assertStock(storage, "B1", 0, 0);
+    }
+
+    @Test
     void changesDeviceAvailabilityOnlyAfterItsActiveCommandCompletes() throws Exception {
         String firstReceipt = create("INBOUND", "PO-DEVICE-STATE-A", null, line("B1", null, storage, 2));
         String secondReceipt = create("INBOUND", "PO-DEVICE-STATE-B", null, line("B1", null, storage, 3));

@@ -11,6 +11,7 @@ spring:
       schema-locations: classpath:db/schema.sql
   jackson:
     deserialization:
+      accept-float-as-int: false
       fail-on-unknown-properties: true
 mybatis:
   configuration:
